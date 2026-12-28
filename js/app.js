@@ -1,0 +1,237 @@
+const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const $ = id => document.getElementById(id);
+const kids = (e, n) => [...e.children].filter(c => c.localName === n);
+const kid = (e, n) => kids(e, n)[0];
+const make = (d, n, a = {}) => { const e = d.createElementNS(W, 'w:' + n); for (const k in a) e.setAttributeNS(W, 'w:' + k, a[k]); return e };
+const shuffle = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1));[a[i], a[j]] = [a[j], a[i]] } return a };
+
+// Mỗi run chỉ giữ một thành phần để dễ cắt
+function explode(p) {
+  for (const r of kids(p, 'r')) {
+    const pr = kid(r, 'rPr'), items = [...r.children].filter(c => c !== pr);
+    if (items.length < 2) continue;
+    for (const it of items) { const n = r.cloneNode(false); if (pr) n.appendChild(pr.cloneNode(true)); n.appendChild(it); p.insertBefore(n, r) }
+    r.remove();
+  }
+}
+const nodesOf = p => [...p.children].filter(c => c.localName !== 'pPr');
+function textOf(n) {
+  if (n.localName !== 'r') return [...n.getElementsByTagNameNS(W, 't')].map(t => t.textContent).join('');
+  if (kid(n, 't')) return kid(n, 't').textContent;
+  if (kid(n, 'tab')) return '\t';
+  return [...n.children].some(c => c.localName !== 'rPr') ? '\uFFFC' : '';
+}
+const join = ns => ns.map(textOf).join('');
+function setText(r, s) { const t = kid(r, 't'); t.textContent = s; t.setAttribute('xml:space', 'preserve') }
+function splitAt(p, pos) {
+  let at = 0;
+  for (const n of nodesOf(p)) {
+    const s = textOf(n), end = at + s.length;
+    if (n.localName === 'r' && kid(n, 't') && pos > at && pos < end) { const b = n.cloneNode(true); setText(n, s.slice(0, pos - at)); setText(b, s.slice(pos - at)); p.insertBefore(b, n.nextSibling); return }
+    at = end;
+  }
+}
+function replaceRange(nodes, start, end, str) {
+  let at = 0, done = false;
+  for (const n of nodes) {
+    const s = textOf(n), a = at, b = at + s.length; at = b;
+    if (b <= start || a >= end || !kid(n, 't')) continue;
+    setText(n, s.slice(0, Math.max(0, start - a)) + (done ? '' : str) + s.slice(Math.max(0, end - a))); done = true;
+  }
+}
+function marked(r) {
+  const pr = r.localName === 'r' && kid(r, 'rPr'); if (!pr) return false;
+  const u = kid(pr, 'u'), c = kid(pr, 'color'), h = c && c.getAttributeNS(W, 'val');
+  if (u && u.getAttributeNS(W, 'val') !== 'none') return true;
+  if (!/^[0-9a-f]{6}$/i.test(h || '')) return false;
+  const [R, G, B] = [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)); return R > 180 && G < 90 && B < 90;
+}
+function unmark(n) {
+  for (const r of n.localName === 'r' ? [n] : n.getElementsByTagNameNS(W, 'r')) {
+    const pr = kid(r, 'rPr'); if (pr) for (const c of [...pr.children]) if (c.localName === 'u' || c.localName === 'color') c.remove();
+  }
+}
+
+// In đậm phần chữ từ đầu đến vị trí end
+function bold(nodes, end) {
+  let at = 0;
+  for (let i = 0; i < nodes.length && at < end; i++) {
+    const n = nodes[i], t = textOf(n);
+    if (n.localName === 'r' && kid(n, 't')) {
+      if (at + t.length > end) {
+        const b = n.cloneNode(true); setText(n, t.slice(0, end - at)); setText(b, t.slice(end - at));
+        nodes.splice(i + 1, 0, b); n.parentNode?.insertBefore(b, n.nextSibling);
+      }
+      const d = n.ownerDocument;
+      let pr = kid(n, 'rPr'); if (!pr) { pr = make(d, 'rPr'); n.insertBefore(pr, n.firstChild) }
+      kids(pr, 'b').concat(kids(pr, 'bCs')).forEach(e => e.remove());
+      const next = [...pr.children].find(c => c.localName !== 'rStyle' && c.localName !== 'rFonts') || null;
+      pr.insertBefore(make(d, 'b'), next); pr.insertBefore(make(d, 'bCs'), next);
+    }
+    at += textOf(n).length;
+  }
+}
+
+function parse(xml) {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const body = doc.getElementsByTagNameNS(W, 'body')[0];
+  const sect = kid(body, 'sectPr');
+  // Dấu ngắt trang ẩn do Word tự ghi, không phải nội dung
+  [...doc.getElementsByTagNameNS(W, 'lastRenderedPageBreak')].forEach(e => e.remove());
+  const head = [], parts = [], tail = []; let part = null, q = null, ended = false;
+  for (const el of [...body.children]) {
+    if (el === sect) continue;
+    const t = [...el.getElementsByTagNameNS(W, 't')].map(x => x.textContent).join('');
+    let m;
+    if (ended || (/^[\s\-–—_*]*HẾT[\s\-–—_*.]*$/i.test(t) && parts.length)) { ended = true; tail.push(el) }
+    else if ((m = t.match(/^\s*PHẦN\s*(III|II|I|[123])(?![\wÀ-ỹ])/i))) {
+      const v = m[1].toUpperCase(); part = { type: { I: 1, II: 2, III: 3 }[v] || +v, title: [el], qs: [] }; parts.push(part); q = null
+    }
+    else if (/^\s*Câu\s*\d+\s*[:.)]/i.test(t)) {
+      if (!part) { part = { type: 1, title: [], qs: [] }; parts.push(part) }
+      q = { els: [el] }; part.qs.push(q)
+    }
+    else if (q) q.els.push(el);
+    else (part ? part.title : head).push(el);
+  }
+  // Bỏ dòng trống trong câu hỏi, tránh bị chen giữa các phương án khi trộn
+  const blank = e => e.localName === 'p' && ![...e.getElementsByTagNameNS(W, 't')].some(t => t.textContent.trim())
+    && ![...e.getElementsByTagName('*')].some(c => ['object', 'drawing', 'pict', 'br', 'sym', 'fldChar', 'oMath', 'sectPr'].includes(c.localName));
+  parts.forEach(p => p.qs.forEach(q => q.els = q.els.filter(e => !blank(e))));
+  return { doc, body, sect, head, parts, tail };
+}
+
+// Tách một câu thành phần dẫn và các phương án
+function split(q, type) {
+  const L = type === 1 ? 'ABCD' : 'abcd', stem = [], opts = [];
+  let next = 0, cur = null;
+  for (const el of q.els) {
+    if (el.localName !== 'p') { (cur ? cur.segs : stem).push(cur ? { el } : el); continue }
+    explode(el);
+    const text = join(nodesOf(el)), cuts = [];
+    const re = type === 1 ? /(^\s*|[\s\uFFFC.;])([A-D])\./g : /(^\s*|[\s\uFFFC.;])([a-d])\)/g;
+    let m; while ((m = re.exec(text))) if (m[2] === L[next]) { cuts.push(m.index + m[1].length); next++ }
+    if (!cuts.length) { (cur ? cur.segs : stem).push(cur ? { el } : el); continue }
+    cuts.forEach(c => splitAt(el, c));
+    let at = 0, i = -1; const groups = [[]];
+    for (const n of nodesOf(el)) {
+      if (i + 1 < cuts.length && at >= cuts[i + 1] && textOf(n)) { i++; groups.push([]) }
+      groups[groups.length - 1].push(n); at += textOf(n).length;
+    }
+    const before = groups.shift();
+    if (join(before).trim()) { const p = el.cloneNode(false), pr = kid(el, 'pPr'); if (pr) p.appendChild(pr.cloneNode(true)); p.append(...before); (cur ? cur.segs : stem).push(cur ? { el: p } : p) }
+    for (const g of groups) {
+      while (g.length && !textOf(g[g.length - 1]).trim()) g.pop();
+      cur = { segs: [{ pPr: kid(el, 'pPr'), nodes: g }], line: cuts.length };
+      cur.ok = marked(g.find(n => textOf(n).trim()));
+      opts.push(cur);
+    }
+  }
+  return { stem, opts };
+}
+
+function build(xml, restart, code) {
+  const { doc, body, sect, head, parts, tail } = parse(xml);
+  const out = [], key = [], errors = [], count = { 1: 0, 2: 0, 3: 0 }; let num = 0;
+  const sz = sect && kid(sect, 'pgSz'), mg = sect && kid(sect, 'pgMar');
+  const tw = (e, a, d) => +(e && e.getAttributeNS(W, a)) || d;
+  const width = tw(sz, 'w', 11906) - tw(mg, 'left', 1134) - tw(mg, 'right', 1134);
+  if (code) {
+    const p = make(doc, 'p'), pr = make(doc, 'pPr'), r = make(doc, 'r'), rp = make(doc, 'rPr'), t = make(doc, 't');
+    pr.appendChild(make(doc, 'jc', { val: 'right' })); rp.appendChild(make(doc, 'b')); t.textContent = 'Mã đề: ' + code;
+    r.append(rp, t); p.append(pr, r); out.push(p);
+  }
+  out.push(...head);
+  parts.forEach((part, pi) => {
+    out.push(...part.title); if (restart) num = 0;
+    const src = code ? shuffle(part.qs) : part.qs;
+    for (const q of src) {
+      num++; const name = `Phần ${part.type}, câu thứ ${part.qs.indexOf(q) + 1}`; count[part.type]++;
+      const first = q.els[0]; explode(first);
+      const m = join(nodesOf(first)).match(/^(\s*Câu\s*)(\d+)/i);
+      if (m) replaceRange(nodesOf(first), m[1].length, m[0].length, String(num));
+      const head_ = join(nodesOf(first)).match(/^\s*Câu\s*\d+\s*[.:)]?/i);
+      if (head_) bold(nodesOf(first), head_[0].length);
+      const label = `Phần ${part.type} - Câu ${num}`;
+      if (part.type === 3) {
+        let ans = null;
+        for (const el of q.els) {
+          const a = [...el.getElementsByTagNameNS(W, 't')].map(x => x.textContent).join('').match(/^\s*(Đáp án|ĐA)\s*[:.](.*)/i);
+          if (a) ans = a[2].trim(); else out.push(el);
+        }
+        if (!ans) errors.push(name + ': không đọc được đáp án (cần dòng "Đáp án: ...", đáp án dạng chữ hoặc số).');
+        key.push([label, ans || '']); continue;
+      }
+      const { stem, opts } = split(q, part.type); out.push(...stem);
+      if (opts.length !== 4) errors.push(`${name}: tìm thấy ${opts.length} phương án (cần 4; chưa hỗ trợ đánh số tự động của Word).`);
+      const right = opts.filter(o => o.ok).length;
+      if (part.type === 1 && right !== 1) errors.push(`${name}: có ${right} đáp án được đánh dấu (cần đúng 1).`);
+      const order = code ? shuffle(opts) : opts;
+      const L = part.type === 1 ? 'ABCD' : 'abcd';
+      order.forEach((o, i) => {
+        const nodes = o.segs[0].nodes;
+        if (o.ok) {
+          const runs = nodes.filter(n => textOf(n).trim());
+          if (runs.every(marked)) o.segs.forEach(s => (s.nodes || [s.el]).forEach(unmark));
+          else unmark(runs[0]);
+        }
+        const k = join(nodes).search(/[A-Da-d]/); replaceRange(nodes, k, k + 1, L[i]); bold(nodes, k + 2);
+      });
+      // Giữ số phương án trên mỗi dòng như đề gốc
+      const per = opts.length && opts.every(o => o.segs.length === 1) ? Math.max(...opts.map(o => o.line)) : 1;
+      for (let i = 0; i < order.length; i += per) {
+        const group = order.slice(i, i + per);
+        const p = make(doc, 'p'), base = group[0].segs[0].pPr;
+        const pr = base ? base.cloneNode(true) : make(doc, 'pPr');
+        if (per > 1) {
+          kid(pr, 'tabs')?.remove();
+          const tabs = make(doc, 'tabs'), left = tw(kid(pr, 'ind'), 'left', 0) || tw(kid(pr, 'ind'), 'start', 0);
+          for (let j = 1; j < per; j++)tabs.appendChild(make(doc, 'tab', { val: 'left', pos: Math.round(left + j * (width - left) / per) }));
+          const prev = [...pr.children].find(c => !['pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl', 'numPr', 'suppressLineNumbers', 'pBdr', 'shd'].includes(c.localName));
+          pr.insertBefore(tabs, prev || null);
+        }
+        p.appendChild(pr);
+        group.forEach((o, j) => {
+          if (j) { const r = make(doc, 'r'); r.appendChild(make(doc, 'tab')); p.appendChild(r) }
+          p.append(...o.segs[0].nodes);
+        });
+        out.push(p);
+        group.forEach(o => o.segs.slice(1).forEach(s => out.push(s.el)));
+      }
+      key.push([label, part.type === 1 ? L[order.findIndex(o => o.ok)] || '' : order.map(o => o.ok ? 'Đ' : 'S').join(' ')]);
+    }
+  });
+  if (!count[1] && !count[2] && !count[3]) errors.push('Không tìm thấy câu nào bắt đầu bằng "Câu 1:" hoặc "Câu 1.".');
+  body.replaceChildren(...out, ...tail, ...(sect ? [sect] : []));
+  return { xml: new XMLSerializer().serializeToString(doc), key, errors, count };
+}
+
+let zip, xml, base;
+$('file').onchange = async e => {
+  const f = e.target.files[0]; $('go').disabled = true; $('report').textContent = ''; if (!f) return;
+  try {
+    zip = await JSZip.loadAsync(f); xml = await zip.file('word/document.xml').async('string'); base = f.name.replace(/\.docx$/i, '');
+    const { errors, count } = build(xml, true, null);
+    const say = (s, c) => { const p = document.createElement('p'); p.textContent = s; p.className = c || ''; $('report').appendChild(p) };
+    say(`Phần 1: ${count[1]} câu. Phần 2: ${count[2]} câu. Phần 3: ${count[3]} câu.`);
+    errors.forEach(s => say(s, 'err'));
+    if (errors.length) say('Hãy sửa file Word rồi chọn lại.', 'err'); else $('go').disabled = false;
+  } catch (err) { $('report').textContent = 'Không đọc được file. Hãy chọn file .docx. Chi tiết: ' + err.message }
+};
+$('go').onclick = async () => {
+  const n = Math.min(48, Math.max(1, +$('count').value || 1)), first = +$('first').value || 101;
+  $('go').disabled = true;
+  const all = new JSZip(), keys = [], codes = [];
+  for (let i = 0; i < n; i++) {
+    const code = first + i, r = build(xml, $('restart').checked, code);
+    zip.file('word/document.xml', r.xml);
+    all.file(`${base}_ma_${code}.docx`, await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+    codes.push(code); keys.push(r.key);
+  }
+  const cell = s => /^-?\d+([.,\/]\d+)?$/.test(s) ? `"=""${s}"""` : `"${s.replace(/"/g, '""')}"`;
+  const rows = [['Câu', ...codes.map(String)], ...keys[0].map((k, i) => [k[0], ...keys.map(x => x[i][1])])];
+  all.file('dap_an.csv', '\uFEFF' + rows.map(r => r.map(cell).join(',')).join('\r\n'));
+  const a = document.createElement('a'); a.href = URL.createObjectURL(await all.generateAsync({ type: 'blob' }));
+  a.download = base + '_tron.zip'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  $('go').disabled = false;
+};
