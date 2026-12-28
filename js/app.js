@@ -130,18 +130,65 @@ function split(q, type) {
   return { stem, opts };
 }
 
-function build(xml, restart, code) {
+const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const run = (s, style = '', size = 26) => `<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>${style}<w:sz w:val="${size}"/><w:szCs w:val="${size}"/></w:rPr><w:t xml:space="preserve">${esc(s)}</w:t></w:r>`;
+const para = (content, center = true) => `<w:p><w:pPr><w:spacing w:before="0" w:after="0"/>${center ? '<w:jc w:val="center"/>' : ''}</w:pPr>${content}</w:p>`;
+
+// Phần đầu đề theo file mẫu
+function headerNodes(doc, info, code, width) {
+  const B = '<w:b/><w:bCs/>', I = '<w:i/><w:iCs/>';
+  const left = Math.round(width * 0.43), right = width - left;
+  const cell = (w, c) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${c}</w:tc>`;
+  const pages = info.pages ? run(info.pages, I) : `<w:fldSimple w:instr="NUMPAGES">${run('1', I)}</w:fldSimple>`;
+  const xml = `<w:tbl><w:tblPr><w:tblW w:w="${width}" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="${left}"/><w:gridCol w:w="${right}"/></w:tblGrid><w:tr>`
+    + cell(left, para(run(info.so.toUpperCase())) + para(run(info.truong.toUpperCase(), B)) + para(run('¯¯¯¯¯¯¯¯¯¯')) + para(run('Đề có ', I) + pages + run(' trang', I)))
+    + cell(right, para(run(info.ky.toUpperCase(), B)) + para(run('MÔN: ' + info.mon.toUpperCase(), B)) + para(run(`Thời gian: ${info.time} phút`)))
+    + '</w:tr><w:tr>' + cell(left, para(run('ĐỀ CHÍNH THỨC'))) + cell(right, para(run('Mã đề: ' + code, B))) + '</w:tr></w:tbl>'
+    + para(run('Họ tên học sinh: ' + '.'.repeat(52) + ' Số báo danh: ' + '.'.repeat(14)), false) + para('', false);
+  const root = new DOMParser().parseFromString(`<w:body xmlns:w="${W}">${xml}</w:body>`, 'application/xml').documentElement;
+  return [...root.children].map(n => doc.importNode(n, true));
+}
+
+// Gắn footer "Mã đề – Trang x/z" vào file Word
+async function addFooter(zip, code, width) {
+  const fld = n => `<w:fldSimple w:instr="${n}">${run('1', '', 24)}</w:fldSimple>`;
+  zip.file('word/footer_tron.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="${W}">`
+    + `<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="${width}"/></w:tabs></w:pPr>` + run('Mã đề: ' + code, '', 24) + '<w:r><w:tab/></w:r>' + run('Trang ', '', 24) + fld('PAGE') + run('/', '', 24) + fld('NUMPAGES') + '</w:p></w:ftr>');
+  const add = async (path, mark, tag, end) => {
+    const s = await zip.file(path).async('string');
+    if (!s.includes(mark)) zip.file(path, s.replace(end, tag + end));
+  };
+  await add('word/_rels/document.xml.rels', 'rIdTron', `<Relationship Id="rIdTron" Type="${R_NS}/footer" Target="footer_tron.xml"/>`, '</Relationships>');
+  await add('[Content_Types].xml', 'footer_tron', '<Override PartName="/word/footer_tron.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>', '</Types>');
+}
+
+function useFooter(doc, body) {
+  let list = [...doc.getElementsByTagNameNS(W, 'sectPr')].filter(s => s.parentNode.localName !== 'sectPrChange');
+  if (!kid(body, 'sectPr')) { const s = make(doc, 'sectPr'); body.appendChild(s); list.push(s) }
+  for (const s of list) {
+    kids(s, 'footerReference').concat(kids(s, 'titlePg')).forEach(e => e.remove());
+    const before = [...s.children].find(c => c.localName !== 'headerReference') || null;
+    for (const type of ['default', 'even']) {
+      const ref = make(doc, 'footerReference', { type });
+      ref.setAttributeNS(R_NS, 'r:id', 'rIdTron'); s.insertBefore(ref, before);
+    }
+  }
+}
+
+function build(xml, restart, code, info) {
   const { doc, body, sect, head, parts, tail } = parse(xml);
   const out = [], key = [], errors = [], count = { 1: 0, 2: 0, 3: 0 }; let num = 0;
   const sz = sect && kid(sect, 'pgSz'), mg = sect && kid(sect, 'pgMar');
   const tw = (e, a, d) => +(e && e.getAttributeNS(W, a)) || d;
   const width = tw(sz, 'w', 11906) - tw(mg, 'left', 1134) - tw(mg, 'right', 1134);
-  if (code) {
+  if (code && info) out.push(...headerNodes(doc, info, code, width));
+  else if (code) {
     const p = make(doc, 'p'), pr = make(doc, 'pPr'), r = make(doc, 'r'), rp = make(doc, 'rPr'), t = make(doc, 't');
     pr.appendChild(make(doc, 'jc', { val: 'right' })); rp.appendChild(make(doc, 'b')); t.textContent = 'Mã đề: ' + code;
     r.append(rp, t); p.append(pr, r); out.push(p);
   }
-  out.push(...head);
+  if (!(info && info.replace)) out.push(...head);
   parts.forEach((part, pi) => {
     out.push(...part.title); if (restart) num = 0;
     const src = code ? shuffle(part.qs) : part.qs;
@@ -203,7 +250,8 @@ function build(xml, restart, code) {
   });
   if (!count[1] && !count[2] && !count[3]) errors.push('Không tìm thấy câu nào bắt đầu bằng "Câu 1:" hoặc "Câu 1.".');
   body.replaceChildren(...out, ...tail, ...(sect ? [sect] : []));
-  return { xml: new XMLSerializer().serializeToString(doc), key, errors, count };
+  useFooter(doc, body);
+  return { xml: new XMLSerializer().serializeToString(doc), key, errors, count, width };
 }
 
 let zip, xml, base;
@@ -218,15 +266,39 @@ $('file').onchange = async e => {
     if (errors.length) say('Hãy sửa file Word rồi chọn lại.', 'err'); else $('go').disabled = false;
   } catch (err) { $('report').textContent = 'Không đọc được file. Hãy chọn file .docx. Chi tiết: ' + err.message }
 };
+// Ô nhập mã đề tùy chọn
+const total = () => Math.min(48, Math.max(1, Math.floor(+$('count').value) || 1));
+function drawCodes() {
+  const on = $('custom').checked, box = $('codes'), old = [...box.children].map(i => i.value);
+  $('firstBox').hidden = on; box.hidden = !on; box.textContent = '';
+  if (on) for (let i = 0; i < total(); i++) {
+    const e = document.createElement('input');
+    e.value = old[i] ?? (+$('first').value || 101) + i; e.maxLength = 10; e.setAttribute('aria-label', 'Mã đề thứ ' + (i + 1));
+    box.appendChild(e);
+  }
+}
+$('custom').onchange = $('count').oninput = drawCodes;
+
+function readInfo() {
+  const v = Object.fromEntries(['so', 'truong', 'ky', 'mon', 'time', 'pages'].map(id => [id, $(id).value.trim()]));
+  return ['so', 'truong', 'ky', 'mon', 'time'].some(k => v[k]) ? { ...v, replace: $('replace').checked } : null;
+}
+
 $('go').onclick = async () => {
-  const n = Math.min(48, Math.max(1, +$('count').value || 1)), first = +$('first').value || 101;
+  const first = +$('first').value || 101;
+  const codes = $('custom').checked ? [...$('codes').children].map(i => i.value.trim()) : Array.from({ length: total() }, (_, i) => String(first + i));
+  $('msg').textContent = '';
+  if (codes.some(c => !/^[\p{L}\p{N}_-]+$/u.test(c)) || new Set(codes).size !== codes.length) {
+    $('msg').textContent = 'Mỗi mã đề phải có giá trị, không trùng nhau, chỉ gồm chữ, số, dấu - hoặc _.'; return;
+  }
   $('go').disabled = true;
-  const all = new JSZip(), keys = [], codes = [];
-  for (let i = 0; i < n; i++) {
-    const code = first + i, r = build(xml, $('restart').checked, code);
+  const all = new JSZip(), keys = [], info = readInfo();
+  for (const code of codes) {
+    const r = build(xml, $('restart').checked, code, info);
     zip.file('word/document.xml', r.xml);
+    await addFooter(zip, code, r.width);
     all.file(`${base}_ma_${code}.docx`, await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
-    codes.push(code); keys.push(r.key);
+    keys.push(r.key);
   }
   const cell = s => /^-?\d+([.,\/]\d+)?$/.test(s) ? `"=""${s}"""` : `"${s.replace(/"/g, '""')}"`;
   const rows = [['Câu', ...codes.map(String)], ...keys[0].map((k, i) => [k[0], ...keys.map(x => x[i][1])])];
