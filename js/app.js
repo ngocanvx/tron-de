@@ -72,6 +72,37 @@ function bold(nodes, end) {
   }
 }
 
+// Canh đều hai bên, giữ nguyên đoạn đang canh giữa hoặc canh phải
+function justify(p) {
+  if (p.localName !== 'p') return;
+  const d = p.ownerDocument;
+  let pr = kid(p, 'pPr'); if (!pr) { pr = make(d, 'pPr'); p.insertBefore(pr, p.firstChild) }
+  const old = kid(pr, 'jc');
+  if (old && !['left', 'start'].includes(old.getAttributeNS(W, 'val'))) return;
+  old?.remove();
+  const after = ['textDirection', 'textAlignment', 'textboxTightWrap', 'outlineLvl', 'divId', 'cnfStyle', 'rPr', 'sectPr', 'pPrChange'];
+  pr.insertBefore(make(d, 'jc', { val: 'both' }), [...pr.children].find(c => after.includes(c.localName)) || null);
+}
+
+// Câu dẫn in đậm toàn bộ thì chuyển về in thường; chỉ đậm vài từ thì giữ nguyên
+function plainStem(paras, skip) {
+  const all = paras.flatMap(p => p.localName === 'r' ? [p] : p.localName === 'p' ? [...p.getElementsByTagNameNS(W, 'r')] : []);
+  let at = 0; const runs = [];
+  for (const r of all) {
+    const t = textOf(r);
+    if (at >= skip && kid(r, 't') && /[\p{L}\p{N}]/u.test(t)) runs.push(r);
+    at += t.length;
+  }
+  const isBold = r => { const pr = kid(r, 'rPr'), b = pr && kid(pr, 'b'); return !!b && !['0', 'false', 'off'].includes(b.getAttributeNS(W, 'val')) };
+  if (!runs.length || !runs.every(isBold)) return;
+  let n = 0;
+  for (const r of all) {
+    const start = n; n += textOf(r).length;
+    const pr = start >= skip && kid(r, 'rPr'); if (!pr) continue;
+    for (const tag of ['b', 'bCs']) kid(pr, tag)?.setAttributeNS(W, 'w:val', '0');
+  }
+}
+
 function parse(xml) {
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   const body = doc.getElementsByTagNameNS(W, 'body')[0];
@@ -109,7 +140,7 @@ function split(q, type) {
     if (el.localName !== 'p') { (cur ? cur.segs : stem).push(cur ? { el } : el); continue }
     explode(el);
     const text = join(nodesOf(el)), cuts = [];
-    const re = type === 1 ? /(^\s*|[\s\uFFFC.;])([A-D])\./g : /(^\s*|[\s\uFFFC.;])([a-d])\)/g;
+    const re = type === 1 ? /(^\s*|[\s\uFFFC.;])([A-D])\./g : /(^\s*|[\s\uFFFC.;](?=[a-d]\))|\t\s*|\s{2,})([a-d])[.)]/g; // "a." chỉ nhận ở đầu dòng, sau tab hoặc nhiều dấu cách, tránh nhầm "cạnh a."
     let m; while ((m = re.exec(text))) if (m[2] === L[next]) { cuts.push(m.index + m[1].length); next++ }
     if (!cuts.length) { (cur ? cur.segs : stem).push(cur ? { el } : el); continue }
     cuts.forEach(c => splitAt(el, c));
@@ -199,17 +230,19 @@ function build(xml, restart, code, info) {
       if (m) replaceRange(nodesOf(first), m[1].length, m[0].length, String(num));
       const head_ = join(nodesOf(first)).match(/^\s*Câu\s*\d+\s*[.:)]?/i);
       if (head_) bold(nodesOf(first), head_[0].length);
+      const skip = head_ ? head_[0].length : 0;
       const label = `Phần ${part.type} - Câu ${num}`;
       if (part.type === 3) {
         let ans = null;
         for (const el of q.els) {
           const a = [...el.getElementsByTagNameNS(W, 't')].map(x => x.textContent).join('').match(/^\s*(Đáp án|ĐA)\s*[:.](.*)/i);
-          if (a) ans = a[2].trim(); else out.push(el);
+          if (a) ans = a[2].trim(); else { justify(el); out.push(el) }
         }
+        plainStem(q.els.filter(el => out.includes(el)), skip);
         if (!ans) errors.push(name + ': không đọc được đáp án (cần dòng "Đáp án: ...", đáp án dạng chữ hoặc số).');
         key.push([label, ans || '']); continue;
       }
-      const { stem, opts } = split(q, part.type); out.push(...stem);
+      const { stem, opts } = split(q, part.type); plainStem(stem, skip); stem.forEach(justify); out.push(...stem);
       if (opts.length !== 4) errors.push(`${name}: tìm thấy ${opts.length} phương án (cần 4; chưa hỗ trợ đánh số tự động của Word).`);
       const right = opts.filter(o => o.ok).length;
       if (part.type === 1 && right !== 1) errors.push(`${name}: có ${right} đáp án được đánh dấu (cần đúng 1).`);
@@ -217,12 +250,14 @@ function build(xml, restart, code, info) {
       const L = part.type === 1 ? 'ABCD' : 'abcd';
       order.forEach((o, i) => {
         const nodes = o.segs[0].nodes;
-        if (o.ok) {
-          const runs = nodes.filter(n => textOf(n).trim());
-          if (runs.every(marked)) o.segs.forEach(s => (s.nodes || [s.el]).forEach(unmark));
-          else unmark(runs[0]);
-        }
-        const k = join(nodes).search(/[A-Da-d]/); replaceRange(nodes, k, k + 1, L[i]); bold(nodes, k + 2);
+        const k = join(nodes).search(/[A-Da-d]/); replaceRange(nodes, k, k + 1, L[i]); // Phần 2 thống nhất dạng a) b) c) d)
+        if (part.type === 2) replaceRange(nodes, k + 1, k + 2, ')');
+        bold(nodes, k + 2);
+        // Phương án in đậm toàn bộ cũng chuyển về in thường để không lộ đáp án
+        plainStem(o.segs.flatMap(g => g.nodes || [g.el]), k + 2);
+        // Xóa gạch chân, tô đỏ ở ký hiệu (gồm cả dấu . hoặc ) ) và ở toàn bộ phương án đúng
+        if (o.ok) o.segs.forEach(s => (s.nodes || [s.el]).forEach(unmark));
+        else { let at = 0; for (const n of nodes) { const t = textOf(n); if (at >= k + 2 && t.trim()) break; unmark(n); at += t.length } }
       });
       // Giữ số phương án trên mỗi dòng như đề gốc
       const per = opts.length && opts.every(o => o.segs.length === 1) ? Math.max(...opts.map(o => o.line)) : 1;
@@ -242,14 +277,16 @@ function build(xml, restart, code, info) {
           if (j) { const r = make(doc, 'r'); r.appendChild(make(doc, 'tab')); p.appendChild(r) }
           p.append(...o.segs[0].nodes);
         });
-        out.push(p);
-        group.forEach(o => o.segs.slice(1).forEach(s => out.push(s.el)));
+        justify(p); out.push(p);
+        group.forEach(o => o.segs.slice(1).forEach(s => { justify(s.el); out.push(s.el) }));
       }
-      key.push([label, part.type === 1 ? L[order.findIndex(o => o.ok)] || '' : order.map(o => o.ok ? 'Đ' : 'S').join(' ')]);
+      key.push([label, part.type === 1 ? L[order.findIndex(o => o.ok)] || '' : order.map(o => o.ok ? 'Đ' : 'S').join('')]);
     }
   });
   if (!count[1] && !count[2] && !count[3]) errors.push('Không tìm thấy câu nào bắt đầu bằng "Câu 1:" hoặc "Câu 1.".');
-  body.replaceChildren(...out, ...tail, ...(sect ? [sect] : []));
+  // Dòng kết thúc đề, thay cho dòng HẾT sẵn có (nếu có)
+  const end = new DOMParser().parseFromString(`<w:body xmlns:w="${W}">${para(run('--- HẾT ---', '<w:b/><w:bCs/>'))}</w:body>`, 'application/xml').documentElement.firstElementChild;
+  body.replaceChildren(...out, doc.importNode(end, true), ...tail.slice(1), ...(sect ? [sect] : []));
   useFooter(doc, body);
   return { xml: new XMLSerializer().serializeToString(doc), key, errors, count, width };
 }
@@ -279,9 +316,29 @@ function drawCodes() {
 }
 $('custom').onchange = $('count').oninput = drawCodes;
 
+// Ô để trống thì lấy nội dung gợi ý (placeholder); riêng số trang để trống là tự đếm
 function readInfo() {
-  const v = Object.fromEntries(['so', 'truong', 'ky', 'mon', 'time', 'pages'].map(id => [id, $(id).value.trim()]));
-  return ['so', 'truong', 'ky', 'mon', 'time'].some(k => v[k]) ? { ...v, replace: $('replace').checked } : null;
+  const v = Object.fromEntries(['so', 'truong', 'ky', 'mon', 'time', 'pages'].map(id => [id, $(id).value.trim() || (id === 'pages' ? '' : $(id).placeholder)]));
+  return { ...v, replace: $('replace').checked };
+}
+
+// Tạo file .xlsx chỉ bằng JSZip. Cột "Câu" là số, các ô khác là chữ để Excel không tự đổi kiểu
+async function makeXlsx(rows) {
+  const x = new JSZip(), head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const pkg = 'http://schemas.openxmlformats.org/package/2006';
+  const type = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
+  const rel = (kind, target) => `${head}<Relationships xmlns="${pkg}/relationships"><Relationship Id="rId1" Type="${R_NS}/${kind}" Target="${target}"/></Relationships>`;
+  const col = i => (i >= 26 ? col(Math.floor(i / 26) - 1) : '') + String.fromCharCode(65 + i % 26);
+  const data = rows.map((r, i) => `<row r="${i + 1}">` + r.map((v, j) => i && !j
+    ? `<c r="${col(j)}${i + 1}"><v>${v}</v></c>`
+    : `<c r="${col(j)}${i + 1}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`).join('') + '</row>').join('');
+  x.file('[Content_Types].xml', `${head}<Types xmlns="${pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${type}.worksheet+xml"/></Types>`);
+  x.file('_rels/.rels', rel('officeDocument', 'xl/workbook.xml'));
+  x.file('xl/_rels/workbook.xml.rels', rel('worksheet', 'worksheets/sheet1.xml'));
+  x.file('xl/workbook.xml', `${head}<workbook xmlns="${main}" xmlns:r="${R_NS}"><sheets><sheet name="Đáp án" sheetId="1" r:id="rId1"/></sheets></workbook>`);
+  x.file('xl/worksheets/sheet1.xml', `${head}<worksheet xmlns="${main}"><sheetData>${data}</sheetData><ignoredErrors><ignoredError sqref="A1:${col(rows[0].length - 1)}${rows.length}" numberStoredAsText="1"/></ignoredErrors></worksheet>`);
+  return x.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
 $('go').onclick = async () => {
@@ -300,9 +357,11 @@ $('go').onclick = async () => {
     all.file(`${base}_ma_${code}.docx`, await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
     keys.push(r.key);
   }
-  const cell = s => /^-?\d+([.,\/]\d+)?$/.test(s) ? `"=""${s}"""` : `"${s.replace(/"/g, '""')}"`;
-  const rows = [['Câu', ...codes.map(String)], ...keys[0].map((k, i) => [k[0], ...keys.map(x => x[i][1])])];
-  all.file('dap_an.csv', '\uFEFF' + rows.map(r => r.map(cell).join(',')).join('\r\n'));
+  // Chỉ bọc nháy khi nội dung có dấu ; " hoặc xuống dòng (để không lệch cột)
+  const cell = s => /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  const rows = [['Câu', ...codes], ...keys[0].map((k, i) => [String(i + 1), ...keys.map(x => x[i][1])])];
+  all.file('dap_an.csv', '\uFEFF' + rows.map(r => r.map(cell).join(';')).join('\r\n'));
+  all.file('dap_an.xlsx', await makeXlsx(rows));
   const a = document.createElement('a'); a.href = URL.createObjectURL(await all.generateAsync({ type: 'blob' }));
   a.download = base + '_tron.zip'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   $('go').disabled = false;

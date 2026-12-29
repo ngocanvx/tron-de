@@ -9,12 +9,16 @@
     <p>Cam kết: Nội dung được xử lý ngay trên trình duyệt của bạn, không lưu trữ và không gửi đi.</p>
     <label>File đề gốc (.docx)<input type="file" id="file" accept=".docx"></label>
     <div id="report" aria-live="polite"></div>
-    <fieldset><legend>Thông tin đầu đề</legend>
-        <label>Sở<input type="text" id="so" placeholder="SỞ GD VÀ ĐT VĨNH LONG"></label>
-        <label>Trường<input type="text" id="truong" placeholder="TRƯỜNG THPT VĨNH XUÂN"></label>
-        <label>Tên kỳ kiểm tra<input type="text" id="ky" placeholder="ĐỀ KIỂM TRA CUỐI KỲ 1"></label>
-        <label>Tên môn<input type="text" id="mon" placeholder="TIN HỌC 11"></label>
-        <label>Thời gian (phút)<input type="number" id="time" min="1"></label>
+    <fieldset>
+        <legend>Thông tin đầu đề</legend>
+        <p>Ô để trống sẽ dùng nội dung gợi ý màu xám.</p>
+        <label>Sở<input type="text" id="so" placeholder="SỞ GD VÀ ĐT VĨNH LONG" value="SỞ GD VÀ ĐT VĨNH LONG"></label>
+        <label>Trường<input type="text" id="truong" placeholder="TRƯỜNG THPT VĨNH XUÂN"
+                value="TRƯỜNG THPT VĨNH XUÂN"></label>
+        <label>Tên kỳ kiểm tra<input type="text" id="ky" placeholder="KIỂM TRA CUỐI KỲ 1"
+                value="KIỂM TRA CUỐI KỲ 1"></label>
+        <label>Tên môn<input type="text" id="mon" placeholder="TIN HỌC" value="TIN HỌC"></label>
+        <label>Thời gian (phút)<input type="number" id="time" min="1" placeholder="45" value="45"></label>
         <label>Số trang (để trống: tự đếm)<input type="number" id="pages" min="1"></label>
         <label class="row"><input type="checkbox" id="replace" checked> Thay phần tiêu đề sẵn có trong file gốc</label>
     </fieldset>
