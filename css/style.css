@@ -57,9 +57,35 @@ button:disabled {
 .err {
     color: #e5484d
 }
-fieldset { border: 1px solid #8886; border-radius: 4px; margin: 16px 0; padding: 0 14px }
-legend { font-weight: 700 }
-fieldset input:not([type=checkbox]) { box-sizing: border-box; width: 100% }
-#codes { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 }
-#codes[hidden] { display: none }
-#codes input { width: 6rem; margin: 0 }
+
+fieldset {
+    border: 1px solid #8886;
+    border-radius: 4px;
+    margin: 16px 0;
+    padding: 0 14px
+}
+
+legend {
+    font-weight: 700
+}
+
+fieldset input:not([type=checkbox]) {
+    box-sizing: border-box;
+    width: 100%
+}
+
+#codes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 12px 0
+}
+
+#codes[hidden] {
+    display: none
+}
+
+#codes input {
+    width: 6rem;
+    margin: 0
+}
