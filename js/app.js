@@ -103,19 +103,67 @@ function plainStem(paras, skip) {
   }
 }
 
+// Đổi Shift + Enter thành ngắt đoạn để canh đều không làm giãn chữ
+function splitBreaks(p) {
+  if (kid(p, 'pPr') && kid(kid(p, 'pPr'), 'numPr')) return;
+  explode(p);
+  let buf = [];
+  for (const n of nodesOf(p)) {
+    const br = n.localName === 'r' && kid(n, 'br');
+    if (!br || !['', 'textWrapping'].includes(br.getAttributeNS(W, 'type') || '')) { buf.push(n); continue }
+    const q = p.cloneNode(false), pr = kid(p, 'pPr');
+    if (pr) { const c = pr.cloneNode(true); kid(c, 'sectPr')?.remove(); q.appendChild(c) }
+    q.append(...buf); p.parentNode.insertBefore(q, p); n.remove(); buf = [];
+  }
+}
+
+// Phương án đặt trong bảng: tách từng ô thành đoạn, xếp theo thứ tự A, B, C, D
+function fromTable(tbl, type) {
+  const re = type === 1 ? /^\s*([A-D])\./ : /^\s*([a-d])[.)]/;
+  const text = p => [...p.getElementsByTagNameNS(W, 't')].map(t => t.textContent).join('');
+  const cells = [];
+  for (const tr of kids(tbl, 'tr')) {
+    const row = kids(tr, 'tc').map(tc => {
+      const ps = [...tc.getElementsByTagNameNS(W, 'p')].filter(p => !isBlank(p));
+      return { ps, letter: (ps.length && text(ps[0]).match(re) || [])[1] };
+    });
+    const n = row.filter(c => c.letter).length;
+    row.forEach(c => { if (c.letter) c.ps[0].perRow = n });
+    cells.push(...row);
+  }
+  const marked = cells.filter(c => c.letter).sort((a, b) => a.letter.localeCompare(b.letter));
+  if (!marked.length) return [tbl];
+  return [...cells.filter(c => !c.letter), ...marked].flatMap(c => c.ps);
+}
+
+const isBlank = e => e.localName === 'p' && ![...e.getElementsByTagNameNS(W, 't')].some(t => t.textContent.trim())
+  && ![...e.getElementsByTagName('*')].some(c => ['object', 'drawing', 'pict', 'br', 'sym', 'fldChar', 'oMath', 'sectPr'].includes(c.localName));
+
+// Đặt mọi phương án về cùng một màu chữ, không tô nền, để không lộ đáp án
+function plainColor(n) {
+  for (const r of n.localName === 'r' ? [n] : n.getElementsByTagNameNS(W, 'r')) {
+    const d = r.ownerDocument;
+    let pr = kid(r, 'rPr'); if (!pr) { pr = make(d, 'rPr'); r.insertBefore(pr, r.firstChild) }
+    kids(pr, 'color').concat(kids(pr, 'highlight'), kids(pr, 'shd')).forEach(e => e.remove());
+    const after = ['spacing', 'w', 'kern', 'position', 'sz', 'szCs', 'u', 'effect', 'bdr', 'fitText', 'vertAlign', 'rtl', 'cs', 'em', 'lang', 'eastAsianLayout', 'specVanish', 'oMath', 'rPrChange'];
+    pr.insertBefore(make(d, 'color', { val: '000000' }), [...pr.children].find(c => after.includes(c.localName)) || null);
+  }
+}
+
 function parse(xml) {
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   const body = doc.getElementsByTagNameNS(W, 'body')[0];
   const sect = kid(body, 'sectPr');
   // Dấu ngắt trang ẩn do Word tự ghi, không phải nội dung
   [...doc.getElementsByTagNameNS(W, 'lastRenderedPageBreak')].forEach(e => e.remove());
+  [...body.getElementsByTagNameNS(W, 'p')].forEach(splitBreaks);
   const head = [], parts = [], tail = []; let part = null, q = null, ended = false;
   for (const el of [...body.children]) {
     if (el === sect) continue;
     const t = [...el.getElementsByTagNameNS(W, 't')].map(x => x.textContent).join('');
     let m;
     if (ended || (/^[\s\-–—_*]*HẾT[\s\-–—_*.]*$/i.test(t) && parts.length)) { ended = true; tail.push(el) }
-    else if ((m = t.match(/^\s*PHẦN\s*(III|II|I|[123])(?![\wÀ-ỹ])/i))) {
+    else if ((m = t.match(/^\s*PH[ẦÂA]N\s*(III|II|I|[123])(?![\wÀ-ỹ])/i))) {
       const v = m[1].toUpperCase(); part = { type: { I: 1, II: 2, III: 3 }[v] || +v, title: [el], qs: [] }; parts.push(part); q = null
     }
     else if (/^\s*Câu\s*\d+\s*[:.)]/i.test(t)) {
@@ -126,9 +174,12 @@ function parse(xml) {
     else (part ? part.title : head).push(el);
   }
   // Bỏ dòng trống trong câu hỏi, tránh bị chen giữa các phương án khi trộn
-  const blank = e => e.localName === 'p' && ![...e.getElementsByTagNameNS(W, 't')].some(t => t.textContent.trim())
-    && ![...e.getElementsByTagName('*')].some(c => ['object', 'drawing', 'pict', 'br', 'sym', 'fldChar', 'oMath', 'sectPr'].includes(c.localName));
-  parts.forEach(p => p.qs.forEach(q => q.els = q.els.filter(e => !blank(e))));
+  // Bỏ dòng trống; tách phần "Lời giải" ra khỏi câu hỏi (chỉ dùng để đọc đáp án)
+  parts.forEach(p => p.qs.forEach(q => {
+    q.els = q.els.filter(e => !isBlank(e));
+    const i = q.els.findIndex(e => /^\s*(lời giải|hướng dẫn giải)/i.test([...e.getElementsByTagNameNS(W, 't')].map(t => t.textContent).join('').normalize()));
+    q.extra = i > 0 ? q.els.splice(i) : [];
+  }));
   return { doc, body, sect, head, parts, tail };
 }
 
@@ -136,7 +187,7 @@ function parse(xml) {
 function split(q, type) {
   const L = type === 1 ? 'ABCD' : 'abcd', stem = [], opts = [];
   let next = 0, cur = null;
-  for (const el of q.els) {
+  for (const el of q.els.flatMap(e => e.localName === 'tbl' ? fromTable(e, type) : [e])) {
     if (el.localName !== 'p') { (cur ? cur.segs : stem).push(cur ? { el } : el); continue }
     explode(el);
     const text = join(nodesOf(el)), cuts = [];
@@ -153,7 +204,7 @@ function split(q, type) {
     if (join(before).trim()) { const p = el.cloneNode(false), pr = kid(el, 'pPr'); if (pr) p.appendChild(pr.cloneNode(true)); p.append(...before); (cur ? cur.segs : stem).push(cur ? { el: p } : p) }
     for (const g of groups) {
       while (g.length && !textOf(g[g.length - 1]).trim()) g.pop();
-      cur = { segs: [{ pPr: kid(el, 'pPr'), nodes: g }], line: cuts.length };
+      cur = { segs: [{ pPr: kid(el, 'pPr'), nodes: g }], line: el.perRow || cuts.length, table: !!el.perRow };
       cur.ok = marked(g.find(n => textOf(n).trim()));
       opts.push(cur);
     }
@@ -163,7 +214,7 @@ function split(q, type) {
 
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const run = (s, style = '', size = 26) => `<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>${style}<w:sz w:val="${size}"/><w:szCs w:val="${size}"/></w:rPr><w:t xml:space="preserve">${esc(s)}</w:t></w:r>`;
+const run = (s, style = '', size = 26) => `<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>${style}<w:color w:val="000000"/><w:sz w:val="${size}"/><w:szCs w:val="${size}"/></w:rPr><w:t xml:space="preserve">${esc(s)}</w:t></w:r>`;
 const para = (content, center = true) => `<w:p><w:pPr><w:spacing w:before="0" w:after="0"/>${center ? '<w:jc w:val="center"/>' : ''}</w:pPr>${content}</w:p>`;
 
 // Phần đầu đề theo file mẫu
@@ -238,6 +289,11 @@ function build(xml, restart, code, info) {
           const a = [...el.getElementsByTagNameNS(W, 't')].map(x => x.textContent).join('').match(/^\s*(Đáp án|ĐA)\s*[:.](.*)/i);
           if (a) ans = a[2].trim(); else { justify(el); out.push(el) }
         }
+        for (const el of q.extra) {
+          const a = [...el.getElementsByTagNameNS(W, 't')].map(x => x.textContent).join('').match(/(Đáp án|ĐA)\s*[:.](.*)/i);
+          if (a && !ans) ans = a[2].trim();
+        }
+        ans = ans && ans.replace(/\.$/, '');
         plainStem(q.els.filter(el => out.includes(el)), skip);
         if (!ans) errors.push(name + ': không đọc được đáp án (cần dòng "Đáp án: ...", đáp án dạng chữ hoặc số).');
         key.push([label, ans || '']); continue;
@@ -258,14 +314,22 @@ function build(xml, restart, code, info) {
         // Xóa gạch chân, tô đỏ ở ký hiệu (gồm cả dấu . hoặc ) ) và ở toàn bộ phương án đúng
         if (o.ok) o.segs.forEach(s => (s.nodes || [s.el]).forEach(unmark));
         else { let at = 0; for (const n of nodes) { const t = textOf(n); if (at >= k + 2 && t.trim()) break; unmark(n); at += t.length } }
+        // Chạy sau khi xóa đánh dấu, để mọi phương án cùng màu
+        o.segs.forEach(g => (g.nodes || [g.el]).forEach(plainColor));
       });
       // Giữ số phương án trên mỗi dòng như đề gốc
-      const per = opts.length && opts.every(o => o.segs.length === 1) ? Math.max(...opts.map(o => o.line)) : 1;
+      let per = opts.length && opts.every(o => o.segs.length === 1) ? Math.max(...opts.map(o => o.line)) : 1;
+      // Phương án lấy từ bảng mà dài thì bớt số cột
+      if (opts.some(o => o.table)) {
+        const longest = Math.max(...opts.map(o => join(o.segs[0].nodes).length));
+        while (per > 1 && longest > 90 / per - 6) per = per > 2 ? 2 : 1;
+      }
       for (let i = 0; i < order.length; i += per) {
         const group = order.slice(i, i + per);
         const p = make(doc, 'p'), base = group[0].segs[0].pPr;
         const pr = base ? base.cloneNode(true) : make(doc, 'pPr');
         if (per > 1) {
+          kid(pr, 'jc')?.remove();
           kid(pr, 'tabs')?.remove();
           const tabs = make(doc, 'tabs'), left = tw(kid(pr, 'ind'), 'left', 0) || tw(kid(pr, 'ind'), 'start', 0);
           for (let j = 1; j < per; j++)tabs.appendChild(make(doc, 'tab', { val: 'left', pos: Math.round(left + j * (width - left) / per) }));
