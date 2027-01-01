@@ -1,0 +1,14 @@
+{
+    "projects": {
+        "default": "web-app-ngocan"
+    },
+    "targets": {
+        "web-app-ngocan": {
+            "hosting": {
+                "tron-de": [
+                    "tron-de"
+                ]
+            }
+        }
+    }
+}
